@@ -1,89 +1,108 @@
-# arm_ctrl — Flexiv 7DOF + 2DOF wrist (9DOF) controller
+# arm_ctrl — Flexiv Rizon 4s + 2-DoF wrist（9-DoF）controller
 
-MuJoCo 仿真 → sim2real。当前进度：真实模型已 clone 到 `models/rizon4s-wrist-9dof-mujoco/`（它自己是一个 git repo，
-更新用 `cd models/rizon4s-wrist-9dof-mujoco && git pull`），Step 2 检查通过（0 ERROR）。
+MuJoCo 仿真 → sim2real。9 个关节当成一台机器人控制：同一个 1 kHz RT tick 里读 9 个关节、发 9 个关节的命令。
 
-```bash
-python check_model.py models/rizon4s-wrist-9dof-mujoco/scene_mount0.xml --key home    # 0° mount
-python check_model.py models/rizon4s-wrist-9dof-mujoco/scene_mount90.xml --key home   # 90° L 形支架
-```
-
-## 目录
-
-```
-arm_ctrl/
-├── models/
-│   ├── placeholder/scene.xml   占位 9DOF 模型（不是真实几何，只用来测脚本/搭框架）
-│   └── (真实模型放这里: scene.xml, *.xml, *.urdf, meshes/)
-├── tools/check_mesh_paths.py   Step 1: 检查/修复 mesh 路径（纯标准库，可在朋友电脑上跑）
-├── robot_model.py              load_model(mount="0"|"90", tool="probe"|"none")：加载时用 MjSpec 增删探头，模型 repo 不改
-├── examples/hello_sim.py       最小仿真示例 / 环境自检
-├── check_model.py              Step 2: 模型检查脚本
-└── requirements.txt
-```
-
-## 环境
+- J1–J7：Flexiv Rizon 4s，RT joint impedance（真机：Ubuntu + RDK C++）
+- J8 pitch / J9 roll：高擎 S2 5036 / 4530，MIT 模式，CAN-FD（驱动在 `~/Documents/research/hightorque_s2`）
+- 模型：`models/rizon4s-wrist-9dof-mujoco/`（git submodule，不要直接改；工具和 mount 在 `robot_model.py` 里加载时选）
 
 ```bash
-source ~/arm-env/bin/activate        # 已建好: Python 3.13, mujoco 4.1.0, numpy, matplotlib
-python -m mujoco.viewer --mjcf=models/placeholder/scene.xml
+git clone --recursive https://github.com/liwenfan03/arm_ctrl.git     # 已经 clone 过：git submodule update --init
+python3 -m venv ~/arm-env && source ~/arm-env/bin/activate && pip install -r requirements.txt
 ```
 
-用 `mujoco.viewer.launch_passive` 的脚本必须用 `mjpython xxx.py` 运行（macOS 限制）。
+## 怎么跑
 
 ```bash
-mjpython examples/hello_sim.py                 # 真实模型 + 重力补偿 + viewer（--mount 90 / --tool none / --no-gc）
-python   examples/hello_sim.py --headless 5    # 不开窗口，打印漂移和仿真速度（环境自检）
+source ~/arm-env/bin/activate
+
+# 1. 带 viewer 交互（macOS 用 mjpython，Ubuntu 用 python）
+mjpython run.py                                   # DLS；双击黄色小球，Ctrl+右键拖动目标
+mjpython run.py -c qp                             # 换 controller：dls | qp | mink | 任意 .py
+mjpython run.py -c mink --params results/tuned/mink.json -s S3_fig8 --loop
+mjpython run.py --mount 90 --tool none
+
+# 2. 评价体系：controller × 标准场景 + 鲁棒性 → results/<tag>/REPORT.md
+python benchmark.py                               # 默认参数，约 15 s
+python benchmark.py --params dls=results/tuned/dls.json qp=results/tuned/qp.json mink=results/tuned/mink.json --tag tuned
+python benchmark.py -c dls --sim tool=none --tag noprobe          # --sim 可以改 SimConfig 的任何字段
+
+# 3. 自动调权重 → results/tuned/<controller>.json
+python tune.py -c dls
+
+# 环境自检 / 模型检查
+python examples/hello_sim.py --headless 5
+python check_model.py models/rizon4s-wrist-9dof-mujoco/scene_mount0.xml --key home
 ```
 
-VSCode: 装 Python 扩展 → `Cmd+Shift+P` → *Python: Select Interpreter* → `~/arm-env/bin/python`。
+## 架构
 
-## Step 1 迁移模型（在朋友电脑上操作）
+```
+ 目标（mocap / 场景轨迹）
+   │ TaskTarget(pos, rot, vel, omega)
+   ▼
+ controllers/*.py ── IK，1 kHz ── 名义模型算 FK / J / g(q) ──► JointCommand(q_des, dq_des, tau_ff)
+   ▲                                                              │
+   │ JointState(q, dq, tau)                                       ▼
+ backend：read_state() / send_command() / step()
+   ├─ sim_backend.py   MuJoCo（plant）+ 模拟 Flexiv 关节阻抗（固定 payload 的重力补偿）+ 模拟高擎 MIT（含摩擦）
+   │                   + 扰动：质量 / 转子惯量 / 摩擦 / 延迟 / 噪声 / 法兰偏差
+   └─ real_backend.py  （之后）Ubuntu，C++ 1 kHz：Flexiv RDK RT + hightorque_s2
+```
 
-1. 把 URDF、MJCF（以及所有 `<include file=...>` 引用到的 xml）、整个 meshes 文件夹放进同一个文件夹，例如 `models/`
-2. 把 `tools/check_mesh_paths.py` 拷过去，运行：
-   ```bash
-   python3 check_mesh_paths.py models/          # 只检查
-   python3 check_mesh_paths.py models/ --fix    # 自动把 package:// 和 /home/... 改成相对路径（会留 .bak 备份）
-   python3 check_mesh_paths.py models/          # 再跑一次，应该 0 个问题
-   ```
-   - 如果是 `.xacro`，先在 ROS 环境里 `xacro robot.urdf.xacro > robot.urdf`
-   - 提示 MISSING 的文件要在朋友电脑上找到并复制进来
-3. 传到这台 Mac：最简单是压缩成 zip 发过来，解压到 `arm_ctrl/models/`；或者走 GitHub private repo（见下方）
-4. 向朋友确认：
-   - [ ] MJCF 和 URDF 哪个最新？
-   - [ ] wrist 的质量/惯量是不是 CAD 算出来的？
-   - [ ] MJCF 里有没有加 actuator？用的是什么类型？
-   - [ ] base 有没有固定到 world（没有的话 nq 会是 16 而不是 9）
+| 文件 | 内容 |
+|---|---|
+| `common.py` | `JointState` / `JointCommand` / `TaskTarget`，姿态工具 |
+| `robot_model.py` | `load_model(mount, tool)`：加载时用 MjSpec 增删探头 |
+| `sim_backend.py` | `SimConfig`（所有仿真参数和扰动）+ `SimBackend` |
+| `controllers/base.py` | 所有 IK 共用：期望 TCP 速度、q_ref 积分、限幅、重力前馈 |
+| `controllers/dls.py` | A1：加权阻尼最小二乘 + 零空间 posture / 限位排斥（闭式解） |
+| `controllers/qp.py` | A2a：自己写的 QP（daqp），硬限位 + 加速度约束 |
+| `controllers/mink_ik.py` | A2b：mink 库的 QP IK |
+| `scenarios.py` | 评价用的标准场景 S1–S6 |
+| `metrics.py` | 指标、及格线、成绩单、调参代价 |
+| `runner.py` | 一个 tick 的循环 + 无头跑一个场景 |
+| `benchmark.py` / `tune.py` / `run.py` | 评价 / 调权重 / viewer |
 
-### Git（在 Mac 上）
+### 加一个新的 controller
+
+复制 `controllers/dls.py`，改名，在里面写 `class Controller(IKController)`，只需要实现
+`solve(self, J, v, q) -> dq`（把 6 维 TCP 速度 v 分配给 9 个关节）。然后：
 
 ```bash
-cd ~/Documents/research/arm_ctrl
-git init && git add . && git commit -m "init"
-# 在 GitHub 网页上建一个 private repo，然后:
-git remote add origin git@github.com:<你的用户名>/arm_ctrl.git && git push -u origin main
-```
-单个 mesh > 100MB 需要 Git LFS（`brew install git-lfs && git lfs install && git lfs track "*.stl"`），或者先简化 mesh。
-
-## Step 2 检查模型
-
-```bash
-python check_model.py models/scene.xml                    # 或 models/xxx.urdf
-python check_model.py models/scene.xml --flange flange --wrist wrist_base
+mjpython run.py -c controllers/my_ik.py
+python benchmark.py -c dls,controllers/my_ik.py
+python tune.py -c controllers/my_ik.py
 ```
 
-会依次检查：nq/nv/nu 是否为 9 → 运动链树 → 关节顺序/范围/轴/阻尼 → 执行器 → 质量惯量
-→ flange→wrist 变换和 wrist 轴方向 → qpos0 和随机姿态下的自碰撞（给出 `<exclude>` 建议）
-→ 重力力矩 vs 力矩上限。最后汇总 ERROR / WARN，有 ERROR 时退出码为 1。
+## 评价体系
 
-然后在 viewer 里拖关节滑块，对照实物检查每个轴的正方向和限位：
-```bash
-python -m mujoco.viewer --mjcf=models/scene.xml
-```
+| 指标 | 及格线 | 场景 |
+|---|---|---|
+| 静止位置 / 姿态误差 | < 0.5 mm / 0.2° | S1 |
+| 自运动漂移 | < 0.5 °/min | S1 |
+| 跟踪位置误差 RMS / max | < 2 / 5 mm | S3–S5 最差 |
+| 跟踪姿态误差 RMS | < 1° | S3–S5 最差 |
+| 阶跃调节时间 / 超调 | < 0.5 s / 5% | S2 |
+| 力矩峰值 / 饱和时间 | < 70% / 0 | 全部 |
+| 力矩高频成分 | < 1% 上限 | 全部 |
+| 关节限位余量 | > 10% 行程 | 全部 |
+| 循环漂移（6 圈） | < 1° | S6 |
+| 鲁棒性退化比 | < 2× | S7（8 种扰动） |
+| 计算时间 p99（Python） | < 300 µs | S3 |
 
-URDF 直接读的注意点：MuJoCo 读 URDF 时默认只保留 mesh 文件名、去掉目录，所以 mesh 要和 urdf 放在同一目录，
-或者在 URDF 的 `<robot>` 里加：
-```xml
-<mujoco><compiler meshdir="meshes" strippath="false" balanceinertia="true" discardvisual="false"/></mujoco>
-```
+TCP 误差还拆成 IK 误差 / arm 伺服误差 / wrist 伺服误差，用来看问题出在哪一层。
+
+## 已知的估计值（真机上要替换）
+
+- Flexiv 关节刚度 `arm_K`：用 `robot.info().K_q_nom` 或自己 `SetJointImpedance` 的值
+- 转子惯量 `armature`、wrist 力矩上限（MJCF 里是 ±12 N·m）：要电机规格书
+- 关节速度上限 `JOINT_VMAX`（controllers/base.py）
+- wrist MIT 增益默认是 hightorque_s2 实测推荐的 kp = 50 Nm/圈、kd = 1 Nm·s/圈，摩擦前馈 0.18 / 0.09 N·m
+- 法兰位置：模型 README 说可能和实机差 39 mm，没有核实
+
+## 模型迁移和检查（Step 1–2，已完成）
+
+- `tools/check_mesh_paths.py models/ [--fix]`：检查 / 修复 mesh 路径（package://、绝对路径 → 相对路径）
+- `check_model.py <scene.xml> --key home`：nq/nv/nu、关节、质量、flange→wrist 变换、自碰撞、重力力矩 vs 上限
+- `models/placeholder/scene.xml`：早期的占位模型，只用来测脚本
