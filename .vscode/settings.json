@@ -1,0 +1,5 @@
+{
+  "python.defaultInterpreterPath": "${userHome}/arm-env/bin/python",
+  "python.terminal.activateEnvironment": true,
+  "files.associations": { "*.xml": "xml" }
+}

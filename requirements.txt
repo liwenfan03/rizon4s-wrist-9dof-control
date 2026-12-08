@@ -1,0 +1,4 @@
+mujoco>=3.2
+numpy
+matplotlib
+mink>=1.4      # QP 版 IK（会带上 qpsolvers + daqp + scipy）
