@@ -1,4 +1,4 @@
-# arm_ctrl — Flexiv Rizon 4s + 2-DoF wrist（9-DoF）controller
+# rizon4s-wrist-9dof-control — Flexiv Rizon 4s + 2-DoF wrist（9-DoF）controller
 
 MuJoCo 仿真 → sim2real。9 个关节当成一台机器人控制：同一个 1 kHz RT tick 里读 9 个关节、发 9 个关节的命令。
 
@@ -7,7 +7,7 @@ MuJoCo 仿真 → sim2real。9 个关节当成一台机器人控制：同一个 
 - 模型：`models/rizon4s-wrist-9dof-mujoco/`（git submodule）。末端默认是空的（探头在 XML 里注释掉了），工具安装面是 site `tool_flange`；mount 和以后的工具在 `robot_model.py` 里加载时选
 
 ```bash
-git clone --recursive https://github.com/liwenfan03/arm_ctrl.git
+git clone --recursive https://github.com/liwenfan03/rizon4s-wrist-9dof-control.git
 python3 -m venv ~/arm-env && source ~/arm-env/bin/activate && pip install -r requirements.txt
 ```
 

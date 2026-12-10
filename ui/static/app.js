@@ -1,5 +1,5 @@
 'use strict';
-/* arm_ctrl dashboard：实时仿真 / 比较 / 成绩单 / benchmark·调参。数据来自 ui/server.py 的 /api/*。
+/* 9-DoF controller dashboard：实时仿真 / 比较 / 成绩单 / benchmark·调参。数据来自 ui/server.py 的 /api/*。
    实时仿真页的数据由 run.py 的实时通道（8781）经 server.py 转发：横轴 T = MuJoCo 窗口打开以来的总时间，不随循环 / 切换归零。 */
 
 const $ = (s, el = document) => el.querySelector(s);
