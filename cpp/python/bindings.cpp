@@ -75,5 +75,19 @@ PYBIND11_MODULE(armctrl_cpp, m) {
       .def_property_readonly("n_fail", &QpController::n_fail)
       .def_property_readonly("n_fail_null", &QpController::n_fail_null)
       .def_property_readonly("last_exitflag", &QpController::last_exitflag)
-      .def_property_readonly("last_iterations", &QpController::last_iterations);
+      .def_property_readonly("last_iterations", &QpController::last_iterations)
+      .def_property_readonly("last_sigma_min", &QpController::last_sigma_min)
+      .def_property_readonly("last_manip", &QpController::last_manip)
+      .def_property_readonly("last_lambda2", &QpController::last_lambda2)
+      .def_property_readonly("manip_min", &QpController::manip_min)
+      .def_property_readonly("q_post", &QpController::q_post, view)
+      .def(
+          "manipulability",
+          [](const QpController& c, const Mat69& J) {
+            double ell, smin;
+            Vec9 g;
+            c.manipulability(J, ell, smin, g);
+            return py::make_tuple(ell, smin, g);
+          },
+          py::arg("J"));
 }

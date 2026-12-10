@@ -10,7 +10,8 @@
 """
 import numpy as np
 
-from common import NJ
+from common import NJ, JointState, TaskTarget
+from controllers.base import JOINT_VMAX
 from scenarios import Scenario
 from sim_backend import SimBackend
 
@@ -23,6 +24,25 @@ def tick(backend, controller, target, force=None):
     backend.send_command(cmd)
     backend.step()
     return state, cmd
+
+
+def start_posture(ctrl, p0, R0, T_max=30.0, v_tol=1e-5, tol=1e-3):
+    """controller 自己的起始姿态：TCP 停在 home 的位姿，让 null-space 运动收敛（只算 controller，不跑 plant），
+    直到关节速度 < v_tol (rad/s)，最多 T_max 秒。posture 目标不是 home 的 controller（qp 的 rest_pitch、k_man）
+    要这样：否则它会在场景开始后才往自己的姿态迁移（k_man ≈ 1 时要 ~10 s），评价的是迁移而不是跟踪。
+    真机上也是先移到起始姿态再开始。姿态变化 < tol (rad) 时返回 None（还从 home 开始）。"""
+    if not hasattr(ctrl, "q_post"):
+        return None
+    ctrl.reset(ctrl.q_rest)
+    target = TaskTarget.static(p0, R0)
+    z = np.zeros(len(ctrl.q_rest))
+    for k in range(int(round(T_max / ctrl.dt))):
+        ctrl.update(JointState(k * ctrl.dt, ctrl.q_ref, z, z), target)
+        if k > 100 and np.max(np.abs(ctrl.dq_prev)) < v_tol:
+            break
+    q0 = ctrl.q_ref.copy()
+    ctrl.q_ref = None                                  # 第一个 tick 用测量值（= q0）重新开始
+    return None if np.max(np.abs(q0 - ctrl.q_rest)) < tol else q0
 
 
 def run_episode(controller, backend: SimBackend, sc: Scenario) -> dict:
@@ -51,4 +71,5 @@ def run_episode(controller, backend: SimBackend, sc: Scenario) -> dict:
     log["x_tgt"], log["R_tgt"] = sc.pos, sc.rot
     log["tau_max"] = backend.tau_max
     log["q_lo"], log["q_hi"] = backend.model.jnt_range[:, 0].copy(), backend.model.jnt_range[:, 1].copy()
+    log["vmax"] = np.asarray(getattr(controller, "vmax", JOINT_VMAX), float)
     return log

@@ -32,19 +32,31 @@ mjpython run.py --mount 90
 # 2. 评价体系：controller × 标准场景 + 鲁棒性 → results/<tag>/REPORT.md（约 15 s）
 python benchmark.py
 python benchmark.py -c dls,qp,mink,osc --params dls=results/tuned/dls.json qp=results/tuned/qp.json mink=results/tuned/mink.json osc=results/tuned/osc.json --tag tuned
-python benchmark.py -c qp --sim wrist_kp=48.6,16.2 wrist_kd=1.70,0.566 --tag matched
-# 两级 QP（null-space + soft velocity limit）调好的参数：qp_v2 = 实测 wrist gains，qp_v2_matched = 仿真里加硬的 wrist gains
+# 当前推荐：qp_v3 = 新 sim（2026-12-09 实测的 wrist）上调的两级 QP + k_man（往 manipulability 大的方向走）；
+# run.py 不给 --params 时 qp / qp_cpp 就用它。消融实验（含 barrier、rest_pitch 的全开版 qp_v3_full）见 results/v3/ABLATION.md
+python benchmark.py -c qp,qp_cpp,osc --params qp=results/tuned/qp_v3.json qp_cpp=results/tuned/qp_v3.json osc=results/tuned/osc.json --tag v3
+# 对照：旧参数（qp_v2_matched，奇异处理关）在新 sim 上
+python benchmark.py -c qp_cpp --params qp_cpp=results/tuned/qp_v2_matched_nosing.json --tag v3_oldparams
+# 旧的结果（旧 sim，wrist gains 50 Nm/圈；新 sim 的默认值已经变了，要复现得自己加 --sim 把旧值写回去）
 python benchmark.py -c qp,qp_cpp,osc --params qp=results/tuned/qp_v2.json qp_cpp=results/tuned/qp_v2.json osc=results/tuned/osc.json --tag v2
-python benchmark.py -c qp,qp_cpp,osc --params qp=results/tuned/qp_v2_matched.json qp_cpp=results/tuned/qp_v2_matched.json osc=results/tuned/osc.json --sim wrist_kp=48.64,16.17 wrist_kd=1.702,0.5659 --tag v2_matched
 
 # 3. 自动调权重 → results/tuned/<controller>.json
 python tune.py -c dls
+# qp_v3 是两步调出来的：先调基本参数 + 自适应阻尼，再固定它们、只调奇异处理的参数（约 4 + 3 分钟）
+python tune.py -c qp_cpp --base results/tuned/qp_v2_matched.json --n 120 --rounds 3 --out results/tuned/qp_v3_base.json
+python tune.py -c qp_cpp --base results/tuned/qp_v3_base.json --only man_alpha,man_ratio,k_man,rest_pitch,lam_max,sigma_eps --space sigma_eps=0.02,0.5 rest_pitch=-60,60 --n 90 --rounds 3 --seed 1 --out results/tuned/qp_v3_full.json
+# 消融发现只有 k_man 起作用 → 精简版：qp_v3_full 里 man_alpha、rest_pitch 改成 0（存成 base.json），只重调这三个
+python tune.py -c qp_cpp --base base.json --only k_man,lam_max,sigma_eps --space sigma_eps=0.02,0.5 k_man=0.1,3 --n 60 --rounds 3 --seed 2 --out results/tuned/qp_v3.json
 
 # 环境自检 / 模型检查
 python examples/hello_sim.py --headless 5
 python check_model.py models/rizon4s-wrist-9dof-mujoco/scene_mount0.xml --key home
 ```
 
+`run.py` 默认 controller 是 qp_cpp + `results/tuned/qp_v3.json`。机器人从 controller 自己的平衡姿态开始（不是 home）：
+TCP 在 home 的位姿上，k_man 把 wrist 从 J8 = 0（J7 ∥ J9）挪开：
+mount 0：J1–J9 = 12.4 −22.7 4.3 78.2 −8.0 11.6 −6.8 6.3 24.7°；mount 90：11.4 −32.3 17.7 91.0 −80.5 −13.4 36.0 −9.7 9.9°
+（启动时会打印；真机上也从这个姿态开始）。benchmark 同样先收敛再跑场景。qp_v3 是在 mount 0 上调的。
 `run.py` 不加 `-s` 就是拖动模式：双击黄色小球选中，Ctrl + 右键拖动目标。`-c` 可以是 dls | qp | mink | osc | qp_cpp | dls_cpp | 任意 .py 文件；
 `--sim` 可以改 SimConfig 的任何字段（例如 `--sim wrist_kp=48.6,16.2 delay_steps=3`）。
 
@@ -140,10 +152,10 @@ python benchmark.py -c qp,qp_cpp --params qp=results/tuned/qp.json qp_cpp=result
 | `sim_backend.py` | `SimConfig`（所有仿真参数和扰动）+ `SimBackend` |
 | `controllers/base.py` | 所有 IK 共用：期望 TCP 速度、q_ref 积分、限幅、重力前馈；wrist 的 IK joint limit（`wrist_lim_pitch` / `wrist_lim_roll`，默认 ±80° / ±170°，比硬件 ±90° / ±180° 留余量；MJCF 不改） |
 | `controllers/dls.py` | A1：加权阻尼最小二乘 + 零空间 posture / 限位排斥（闭式解） |
-| `controllers/qp.py` | A2a：自己写的两级 QP（daqp）。第 1 级 TCP task：硬限位 + 速度 + 加速度约束（box bounds），关节速度接近 velocity limit 时逐渐提高 cost（soft velocity limit）；第 2 级 null-space task（strict priority，等式约束 J·dq = J·dq₁）：posture + joint-limit avoidance（wrist 回中） |
+| `controllers/qp.py` | A2a：自己写的两级 QP（daqp）。第 1 级 TCP task：硬限位 + 速度 + 加速度约束（box bounds），关节速度接近 velocity limit 时逐渐提高 cost（soft velocity limit），自适应阻尼（`lam_max` / `sigma_eps`，和 DLS 同一个规则）；第 2 级 null-space task（strict priority，等式约束 J·dq = J·dq₁）：posture + joint-limit avoidance（wrist 回中），可选的奇异处理：manipulability barrier（`man_alpha` / `man_ratio`）、往 manipulability 大的方向走（`k_man`）、posture 目标里的 J8 角度（`rest_pitch`） |
 | `controllers/mink_ik.py` | A2b：mink 库的 QP IK（纯 Python，只用来在仿真里对照，不能放进 C++ 实时循环） |
 | `controllers/osc.py` | B：OSC 动力学 controller，直接输出 9 个关节力矩（教科书版：M⁻¹ 分配冗余，软限位） |
-| `scenarios.py` | 评价用的标准场景 S1–S6 |
+| `scenarios.py` | 评价用的标准场景 S1–S6、S8（wrist singular alignment）、S9（workspace 边缘） |
 | `metrics.py` | 指标、及格线、成绩单、调参代价 |
 | `runner.py` | 一个 tick 的循环 + 无头跑一个场景 |
 | `benchmark.py` / `tune.py` / `run.py` | 评价 / 调权重 / 带 viewer 的仿真（窗口里画期望 vs 实际曲线） |
@@ -168,8 +180,8 @@ python tune.py -c controllers/my_ik.py
 |---|---|---|
 | 静止位置 / 姿态误差 | < 0.5 mm / 0.2° | S1 |
 | 自运动漂移 | < 0.5 °/min | S1 |
-| 跟踪位置误差 RMS / max | < 2 / 5 mm | S3–S5 最差 |
-| 跟踪姿态误差 RMS | < 1° | S3–S5 最差 |
+| 跟踪位置误差 RMS / max | < 2 / 5 mm | S3–S5、S8、S9 最差 |
+| 跟踪姿态误差 RMS | < 1° | S3–S5、S8、S9 最差 |
 | 阶跃调节时间 / 超调 | < 0.5 s / 5% | S2 |
 | 力矩峰值 / 饱和时间 | < 70% / 0 | 全部 |
 | 力矩高频成分 | < 1% 上限 | 全部 |
@@ -178,18 +190,35 @@ python tune.py -c controllers/my_ik.py
 | 鲁棒性退化比 | < 2× | S7（8 种扰动） |
 | 计算时间 p99（Python） | < 300 µs | S3 |
 
-TCP 误差还拆成 IK 误差 / arm 伺服误差 / wrist 伺服误差，用来看问题出在哪一层。
+TCP 误差还拆成 IK 误差 / arm 伺服误差 / wrist 伺服误差，用来看问题出在哪一层。REPORT 里还有一张奇异诊断表（只做参考）：
+不加权 J 的 σ_min 最小值、|J8| < 5° 的时间比例、关节速度峰值 / velocity limit。
 
 ## 已知的估计值（真机上要替换）
 
 - Flexiv 关节刚度 `arm_K`：用 `robot.info().K_q_nom` 或自己 `SetJointImpedance` 的值
-- 转子惯量 `armature`、wrist 力矩上限（MJCF 里是 ±12 N·m）：要电机规格书
+- J1–7 的转子惯量 `armature`、wrist 力矩上限（MJCF 里是 ±12 N·m）：要电机规格书
 - 关节速度上限 `JOINT_VMAX`（controllers/base.py）
-- wrist MIT 增益默认是 hightorque_s2 实测推荐的 kp = 50 Nm/圈、kd = 1 Nm·s/圈，摩擦前馈 0.18 / 0.09 N·m。
-  和手臂匹配（ω = 40 rad/s、ζ = 0.7）的增益用 `wrist_gains(load_model())` 算：空 EE 时 kp = 306 / 102 Nm/圈、kd = 10.7 / 3.6 Nm·s/圈。
-  末端装了东西以后 pitch 的惯量涨得很快（1 kg、重心在法兰外 75 mm 时约 3 倍），要在模型里加上工具再重算
 - 法兰位置：模型 README 说可能和实机差 39 mm，没有核实
 
+## wrist 的实测值（2026-12-09，wrist 朝上放在桌上、空 EE；sim 默认已经用这些）
+
+| | J8 pitch（5036） | J9 roll（4530） | 来源 |
+|---|---|---|---|
+| 总惯量 | ≈ 0.009 kg·m² | ≈ 0.0055 kg·m² | `s2_tool kp-sweep` 的阶跃拟合 |
+| → `ARMATURE_EST[7:9]` | 0.0086 | 0.0054 | 总惯量 − 模型连杆的 M_ii（0.0004 / 0.0001） |
+| 库仑摩擦 `frictionloss` | 0.241 N·m | 0.078 N·m | 恒速往返（±15 … ±120 °/s） |
+| 粘滞 `damping` | 0.031 N·m·s/rad | 0.0064 N·m·s/rad | 同上 |
+| MIT kp / kd | 350 Nm/圈 / 6.2 Nm·s/圈 | 300 / 6.7 | 真机调好的值（J8 kp 上限 ~1000，J9 ~500） |
+| 摩擦前馈 | 0.25 N·m | 0.08 N·m | 同上，`tanh(v / 0.005 圈/s)`，和 s2_tool 一样 |
+| 编码器 | 14 bit（0.022°） | 14 bit | |
+
+sim 的 wrist 摩擦用硬约束（`wrist_stiction=True`）：参考静止时关节真的卡在静摩擦死区里。MuJoCo 默认的软约束会慢慢 creep 回
+目标，hold 误差只有真机的 1/3。验证：把当天在真机上回放过的 18 条 wrist 参考轨迹（3 套增益 × S2 / S3×3 / fig8 / S6）
+放进 sim（手臂冻结、重力方向翻成 wrist 朝上），sim / 真机的 servo rms 几何平均 J8 1.09、J9 0.88（旧参数是 0.59 / 0.71）。
+
+装上 UMI 以后：连杆部分的惯量会变（pitch 涨得最快：1 kg、重心在法兰外 75 mm 时约 3 倍），在模型里加上工具；转子惯量和摩擦不变。
+kp 要重新用 `s2_tool kp-sweep` 找上限。`wrist_gains(load_model())` 按 ω = 40 rad/s、ζ = 0.7 算的增益（空 EE 时 J8 只要
+≈ 90 Nm/圈）比真机能用的低，现在的默认增益比它硬
 ## 模型迁移和检查（Step 1–2，已完成）
 
 - `tools/check_mesh_paths.py models/ [--fix]`：检查 / 修复 mesh 路径（package://、绝对路径 → 相对路径）

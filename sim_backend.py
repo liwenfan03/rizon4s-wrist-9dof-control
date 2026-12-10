@@ -12,13 +12,17 @@
           g_flexiv 用 Flexiv 自己的模型：手臂 + 固定的 tool payload（wrist 冻结在 payload_q_wrist）。wrist 一动它就不准。
           gravity_offset=True 时，backend 把差值 Δg = g_9dof − g_flexiv 折算到目标位置：q_d' = q_d + Δg / K
   J8–9  高擎 S2 MIT（在电机里跑）
-          τ = kp (q_d − q) + kd (dq_d − dq) + τ_ff + 摩擦前馈·sign(dq_d)，限幅 ±τ_max
+          τ = kp (q_d − q) + kd (dq_d − dq) + τ_ff + 摩擦前馈·tanh(dq_d / 0.005 圈/s)，限幅 ±τ_max（和 s2_tool 一样）
   cmd.mode == "torque"（动力学 controller）：驱动器不做 PD
           J1–7  Flexiv RT joint torque、重力补偿关：τ = τ_ff（Flexiv 的力矩环用关节力矩传感器补掉大部分摩擦，
                 plant 里留下的 frictionloss 就是残差，和 impedance 模式一样）
           J8–9  MIT kp = kd = 0：τ = τ_ff + 摩擦前馈·sign(dq_d)（S2 没有力矩传感器，摩擦只能靠前馈）
           力矩在一个控制周期内保持不变（零阶保持），反馈要经过 1 tick 的命令延迟——这是和 impedance 模式的关键区别
-  plant 参数：转子惯量 armature、库仑摩擦、粘滞阻尼（真机上未知，下面是估计值）
+  plant 参数：转子惯量 armature、库仑摩擦、粘滞阻尼。arm 是估计值；wrist 是 2026-12-09 真机实测
+          （kp-sweep 拟合惯量、恒速摩擦），并用当天的回放数据验证过：同一条参考轨迹、同样的增益，
+          sim 的 servo 误差 / 真机：几何平均 J8 1.09、J9 0.88（18 组 = 3 套增益 × 6 条轨迹，单组 0.5–1.6）
+          wrist 的摩擦约束用硬参数（wrist_stiction）：参考静止时关节真的卡在死区里（|误差| < 摩擦 / kp），
+          MuJoCo 默认的软约束会慢慢 creep 回目标，hold 误差只有真机的 1/3
   扰动（鲁棒性测试）：质量、转子惯量、摩擦的倍数，命令延迟，测量噪声 / 编码器分辨率，法兰位置偏差
 """
 from collections import deque
@@ -49,15 +53,16 @@ class SimConfig:
     payload_q_wrist: tuple = (0., 0.)   # 在 Flexiv 里设置 tool payload 时 wrist 的姿态
     gravity_offset: bool = True         # 用 q_d += Δg/K 补 Flexiv 固定 payload 的重力误差（第 3 题）
 
-    # ---- 高擎 S2 MIT（J8 = 5036, J9 = 4530）。默认是 hightorque_s2 README 里硬件实测推荐的值
-    wrist_kp: tuple = (50 / TURN, 50 / TURN)        # 50 Nm/圈 = 7.96 N·m/rad
-    wrist_kd: tuple = (1 / TURN, 1 / TURN)          # 1 Nm·s/圈 = 0.159 N·m·s/rad
-    wrist_friction_ff: tuple = (0.18, 0.09)         # 摩擦前馈 N·m（实测的转动摩擦）
+    # ---- 高擎 S2 MIT（J8 = 5036, J9 = 4530）。默认 = 2026-12-09 真机上调好的值（wrist 朝上放桌上、空 EE）
+    wrist_kp: tuple = (350 / TURN, 300 / TURN)      # Nm/圈 → N·m/rad：55.7 / 47.7
+    wrist_kd: tuple = (6.2 / TURN, 6.7 / TURN)      # Nm·s/圈 → N·m·s/rad：0.987 / 1.066（ζ ≈ 0.7 / 1.0）
+    wrist_friction_ff: tuple = (0.25, 0.08)         # 摩擦前馈 N·m
 
     # ---- plant 参数（"真实"物理，controller 不知道）
     armature: tuple = ARMATURE_EST                                       # kg·m²，转子惯量×减速比²（估计值，见 robot_model）
-    frictionloss: tuple = (0.1,) * 7 + (0.18, 0.09)                      # N·m；wrist 用实测转动摩擦，arm 是 Flexiv 力矩环补偿后的残差
-    damping: tuple = (0.1,) * 7 + (0.005, 0.005)                         # N·m·s/rad
+    frictionloss: tuple = (0.1,) * 7 + (0.241, 0.078)                    # N·m；arm 是 Flexiv 力矩环补偿后的残差（估计）；wrist 是恒速实测的库仑摩擦
+    damping: tuple = (0.1,) * 7 + (0.031, 0.0064)                        # N·m·s/rad；wrist 是恒速实测的粘滞系数
+    wrist_stiction: bool = True                                          # wrist 摩擦用硬约束（真的卡住）；False = MuJoCo 默认软约束
 
     # ---- 扰动（1.0 / 0 = 无扰动）
     wrist_mass_scale: float = 1.0       # wrist + 工具的质量、惯量 ×
@@ -66,7 +71,7 @@ class SimConfig:
     friction_scale: float = 1.0
     q_noise: float = 0.0                # 关节角测量噪声 std（rad）
     dq_noise: float = 0.0               # 关节速度测量噪声 std（rad/s）
-    wrist_encoder_bits: int = 0         # >0 时把 wrist 的测量角量化到这个分辨率（S2 输出端 14 bit）
+    wrist_encoder_bits: int = 14        # >0 时把 wrist 的测量角量化到这个分辨率（S2 输出端 14 bit = 0.022°）
     flange_offset: float = 0.0          # 法兰沿 J7 轴的位置偏差（m）；模型 README 说可能差 39 mm
     seed: int = 0
 
@@ -103,6 +108,10 @@ class SimBackend:
             self._add_target_marker(spec)
         self.model = spec.compile()
         self.model.opt.timestep = cfg.physics_dt
+        if cfg.wrist_stiction:
+            # 摩擦约束的 solref 时间常数取 MuJoCo 允许的下限附近，solimp 接近 1 → 静止时几乎不 creep
+            self.model.dof_solref[WRIST] = (max(0.002, 2 * cfg.physics_dt), 1.0)
+            self.model.dof_solimp[WRIST, :3] = (0.99, 0.999, 0.001)
         for names, s in ((WRIST_BODIES, cfg.wrist_mass_scale), (ARM_BODIES, cfg.arm_mass_scale)):
             for b in names:
                 if s != 1.0 and mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, b) >= 0:
@@ -144,7 +153,7 @@ class SimBackend:
 
     def send_command(self, cmd: JointCommand):
         """把 controller 的命令换成两种驱动器各自能接受的形式，放进延迟队列。"""
-        ff = np.asarray(self.cfg.wrist_friction_ff) * np.tanh(cmd.dq_des[WRIST] / 0.02)   # 平滑的 sign()
+        ff = np.asarray(self.cfg.wrist_friction_ff) * np.tanh(cmd.dq_des[WRIST] / (0.005 * TURN))   # 平滑的 sign()，同 s2_tool
         if cmd.mode == "torque":
             tau = cmd.tau_ff.copy()
             tau[WRIST] += ff

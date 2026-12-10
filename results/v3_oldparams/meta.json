@@ -1,0 +1,44 @@
+{
+ "controllers": [
+  "qp_cpp"
+ ],
+ "scenarios": [
+  "S1_hold",
+  "S2_steps",
+  "S3_circle_0.05",
+  "S3_circle_0.10",
+  "S3_circle_0.20",
+  "S3_fig8",
+  "S4_orient",
+  "S5_limits",
+  "S6_cyclic",
+  "S8_wrist_sing",
+  "S9_reach"
+ ],
+ "sim": {},
+ "params": {
+  "qp_cpp": {
+   "w_ori": 0.029139315656824382,
+   "w_wrist": 3.1239290122736523,
+   "lam": 0.0068073698087150174,
+   "k_null_post": 0.532336754796141,
+   "vsoft_gain": 13.897101680446458,
+   "T_smooth": 0.2572194651082077,
+   "k_lim": 0.25237858529167945,
+   "K_pos": 11.065331542740262,
+   "K_ori": 11.065331542740262,
+   "lam_max": 0.0
+  }
+ },
+ "robust": true,
+ "seconds": 5.0,
+ "date": "2026-12-09 23:02:19",
+ "argv": [
+  "-c",
+  "qp_cpp",
+  "--params",
+  "qp_cpp=results/tuned/qp_v2_matched_nosing.json",
+  "--tag",
+  "v3_oldparams"
+ ]
+}

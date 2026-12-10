@@ -136,6 +136,14 @@ double IKController::param(const std::string& key) const {
   return it->second;
 }
 
+void IKController::jacobian(const Vec9& q, Mat69& J) noexcept {
+  Eigen::Map<Vec9>(d_->qpos) = q;
+  mj_kinematics(m_, d_);
+  mj_comPos(m_, d_);
+  mj_jacSite(m_, d_, jac_rm_.data(), jac_rm_.data() + 3 * NJ, site_);
+  J = jac_rm_;
+}
+
 void IKController::mass_diag(Vec9& out) noexcept {
   mj_makeM(m_, d_);                        // update() 已经做过 mj_kinematics + mj_comPos
   mj_fullM(m_, d_, Mfull_.data());

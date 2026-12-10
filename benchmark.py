@@ -23,7 +23,7 @@ import numpy as np
 import metrics
 import scenarios
 from controllers import controller_path, load_params, make_controller
-from runner import run_episode
+from runner import run_episode, start_posture
 from sim_backend import SimBackend, SimConfig
 
 ROOT = Path(__file__).resolve().parent
@@ -48,7 +48,11 @@ def run_job(job):
     p0, R0 = ctrl.fk(ctrl.q_rest)
     sc = scenarios.build(job["scenario"], p0, R0)
     t0 = time.perf_counter()
-    log = run_episode(ctrl, SimBackend(cfg), sc)
+    backend = SimBackend(cfg)
+    q0 = start_posture(ctrl, p0, R0)
+    if q0 is not None:
+        backend.reset(q0)
+    log = run_episode(ctrl, backend, sc)
     m, series = metrics.episode(log, sc)
     m["wall_s"] = time.perf_counter() - t0
     return dict(job, metrics=m, series=series if job.get("keep_series") else None)
@@ -145,6 +149,16 @@ def write_report(out, outdir: Path, header: str):
             L.append(f"| {s} | {c} | {fmt(m['pos_rms_mm'])} | {fmt(m['ik_rms_mm'])} | {fmt(m['servo_arm_rms_mm'])} | "
                      f"{fmt(m['servo_wrist_rms_mm'])} | {fmt(m['ori_rms_deg'])} | {fmt(m['limit_margin_pct'], 1)}% "
                      f"(J{m['limit_joint'] + 1}) | {fmt(m['comp_p99_us'], 0)} |")
+
+    L += ["", "## 奇异诊断（只做参考）", "",
+          "σ_min = 不加权雅可比（q_ref 上，6×9）的最小奇异值，越小越接近奇异（home ≈ 0.16）；"
+          "J8 近 0 = |J8| < 5° 的时间比例（J7 ∥ J9，wrist singular alignment）；关节速度峰值 = max |dq_cmd| / velocity limit。", "",
+          "| 场景 | controller | σ_min 最小 | J8 近 0 | 关节速度峰值 |", "|---|---|---|---|---|"]
+    for s in out[ctrls[0]]["scenarios"]:
+        for c in ctrls:
+            m = out[c]["scenarios"][s]
+            L.append(f"| {s} | {c} | {fmt(m.get('sigma_min'), 3)} | {fmt(m.get('j8_near0_pct'), 0)}% | "
+                     f"{fmt(m.get('dq_peak_pct'), 0)}% |")
 
     if any(out[c]["robust"] for c in ctrls):
         L += ["", "## 鲁棒性（S7）：圆 0.10 m/s 的跟踪 RMS (mm) / 阶跃调节时间 (s) / 退化比", "",

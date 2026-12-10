@@ -31,7 +31,8 @@ METRICS = {
     "comp_p99_us":       ("计算时间 p99（Python）", "µs", 300., "<",  "S3 单进程计时"),
 }
 # S5 也算跟踪：否则调参会学会"在限位附近干脆不跟目标"来换限位余量
-TRACK_SCENARIOS = ("S3_circle_0.05", "S3_circle_0.10", "S3_circle_0.20", "S3_fig8", "S4_orient", "S5_limits")
+TRACK_SCENARIOS = ("S3_circle_0.05", "S3_circle_0.10", "S3_circle_0.20", "S3_fig8", "S4_orient", "S5_limits",
+                   "S8_wrist_sing", "S9_reach")
 
 
 def passes(key, value):
@@ -80,6 +81,11 @@ def episode(log, sc) -> tuple[dict, dict]:
         limit_joint=int(np.nanargmin(np.nanmin(margin, axis=0))),
         comp_p99_us=float(np.percentile(log["comp_us"], 99)), comp_max_us=float(np.max(log["comp_us"])),
         stable=bool(np.all(np.isfinite(log["q"])) and np.nanmax(pos) < 100),
+        # 奇异诊断（只做参考，不进成绩单）：不加权 J（在 q_ref 上）的最小奇异值；J8 离 0 不到 5° 的时间比例；
+        # 关节命令速度峰值 / velocity limit
+        sigma_min=float(np.nanmin(np.linalg.svd(log["J"][::10], compute_uv=False)[:, -1])),
+        j8_near0_pct=float(np.mean(np.abs(log["q_cmd"][:, 7]) < np.deg2rad(5)) * 100),
+        dq_peak_pct=float(np.nanmax(np.abs(log["dq_cmd"]) / log["vmax"]) * 100) if "vmax" in log else float("nan"),
     )
 
     k = lambda s: int(round(s * 1000))

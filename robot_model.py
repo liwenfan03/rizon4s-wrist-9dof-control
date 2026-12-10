@@ -22,9 +22,12 @@ MODEL_DIR = Path(__file__).resolve().parent / "models" / "rizon4s-wrist-9dof-muj
 MOUNTS = ("0", "90")
 TCP_SITE = {"none": "tool_flange"}   # tool -> 默认 TCP site。以后加 "umi": "umi_tcp" 之类
 
-# 转子惯量（电机转子惯量 × 减速比²，kg·m²），模型 XML 里没有。估计值：真机上要辨识或查手册。
+# 转子惯量（电机转子惯量 × 减速比²，kg·m²），模型 XML 里没有。
 # 仿真的 plant、Flexiv 的内部模型、动力学 controller（OSC）都用这一组名义值。
-ARMATURE_EST = (0.4, 0.4, 0.2, 0.2, 0.1, 0.1, 0.1, 0.03, 0.01)
+#   J1–7：估计值（真机上要辨识或查手册）
+#   J8–9：2026-12-09 真机 kp-sweep 拟合的总惯量（J8 ≈ 0.009，J9 ≈ 0.0055 kg·m²，wrist 单独放在桌上、空 EE）
+#         减去模型连杆的 M_ii（0.0004 / 0.0001）。装上 UMI 之后连杆部分会变，转子部分不变
+ARMATURE_EST = (0.4, 0.4, 0.2, 0.2, 0.1, 0.1, 0.1, 0.0086, 0.0054)
 
 
 def load_spec(mount: str = "0", tool: str = "none") -> mujoco.MjSpec:

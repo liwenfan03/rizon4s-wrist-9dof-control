@@ -9,6 +9,9 @@
     S4_orient       TCP 不动，绕 x / y 倾斜 ±30°，绕工具轴转 ±90°      → arm 和 wrist 怎么分工
     S5_limits       倾斜 75°、绕工具轴转 170°（逼近 wrist 限位）       → 限位余量
     S6_cyclic       同一个圆连续 6 圈                                   → 冗余会不会越跑越偏
+    S8_wrist_sing   TCP 不动：绕世界 y 摆 ±25°，然后工具轴画 20° 的圆锥 2 圈 → wrist singular alignment
+                    （home 时 J8 = 0、J7 ∥ J9，wrist 没法绕 y 转；圆锥让 J8 反复穿过 0，而这时绕 y 的转动最大）
+    S9_reach        沿水平径向往外伸 0.375 m（离 workspace 边缘 ~1 cm，肘几乎伸直），停 1 s，收回 → 接近奇异
 """
 from dataclasses import dataclass, field
 
@@ -147,8 +150,34 @@ def limits(p0, R0, tilt=np.deg2rad(75), roll=np.deg2rad(170)):
     return Scenario("S5_limits", "limits", np.repeat(p0[None], len(Rs), 0), Rs, np.zeros((len(Rs), 3)))
 
 
+def wrist_sing(p0, R0, tilt=np.deg2rad(25), cone=np.deg2rad(20), T_y=3.0, T_cone=7.0, ramp=1.0):
+    Rs = []
+    _, phi = _phase(T_y, 2 * np.pi, hold=0.3)                  # 绕世界 y 摆一个周期
+    Rs += [_rot([0, 1, 0], tilt * np.sin(f)) @ R0 for f in phi]
+    t = _t(T_cone + 0.3)                                         # 圆锥：倾斜轴在水平面里转 2 圈，幅值两端平滑
+    A = cone * np.minimum(1.0, np.minimum(_quintic(t / ramp), _quintic((T_cone - t) / ramp)))
+    A[t >= T_cone] = 0
+    psi = 2 * 2 * np.pi * np.minimum(t, T_cone) / T_cone
+    Rs += [_rot([np.cos(s), np.sin(s), 0], a) @ R0 for a, s in zip(A, psi)]
+    Rs = np.array(Rs)
+    return Scenario("S8_wrist_sing", "track", np.repeat(p0[None], len(Rs), 0), Rs, np.zeros((len(Rs), 3)))
+
+
+# 肩（link2 原点）的水平位置：S9 沿 肩 → TCP 的水平方向往外伸（mount 0 / 90 的 home TCP 都在肩的前方）
+SHOULDER_XY = np.array([0.0055, -0.0295])
+
+
+def reach(p0, R0, dist=0.375, T=3.0, hold=1.0):
+    u = np.r_[p0[:2] - SHOULDER_XY, 0.0]
+    u /= np.linalg.norm(u)
+    go = _quintic(_t(T) / T)
+    prof = np.r_[go, np.ones(int(round(hold / DT))), go[::-1], np.zeros(300)]
+    P = p0 + dist * prof[:, None] * u
+    return Scenario("S9_reach", "track", P, _tile(R0, len(P)), np.zeros_like(P), dict(dist=dist))
+
+
 ALL = ("S1_hold", "S2_steps", "S3_circle_0.05", "S3_circle_0.10", "S3_circle_0.20", "S3_fig8",
-       "S4_orient", "S5_limits", "S6_cyclic")
+       "S4_orient", "S5_limits", "S6_cyclic", "S8_wrist_sing", "S9_reach")
 
 
 def build(name, p0, R0) -> Scenario:
@@ -166,4 +195,8 @@ def build(name, p0, R0) -> Scenario:
         return limits(p0, R0)
     if name == "S6_cyclic":
         return circle(p0, R0, 0.15, laps=6, name="S6_cyclic")
+    if name == "S8_wrist_sing":
+        return wrist_sing(p0, R0)
+    if name == "S9_reach":
+        return reach(p0, R0)
     raise KeyError(f"unknown scenario {name!r}; choose from {ALL}")

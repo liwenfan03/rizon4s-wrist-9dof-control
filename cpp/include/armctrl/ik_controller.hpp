@@ -96,6 +96,9 @@ class IKController {
 
   double param(const std::string& key) const;   // 构造时用；缺了就抛
 
+  // 名义模型在 q 上的 TCP 雅可比（6×9，jacp 3 行 + jacr 3 行）。构造时用（会覆盖内部的 mjData，不要在 update 里调）
+  void jacobian(const Vec9& q, Mat69& J) noexcept;
+
   // 名义模型在 q_ref 上的质量矩阵对角元 M_ii（含转子惯量）。update() 里 solve() 之前已经算好 FK，
   // 这里再补 mj_makeM → mj_fullM（= Python 的 mj_forward 之后 mj_fullM）。不分配内存。
   void mass_diag(Vec9& out) noexcept;

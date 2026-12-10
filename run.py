@@ -1,8 +1,8 @@
 """
 带 viewer 的主循环：9 个关节在同一个 1 kHz tick 里一起读状态、一起发命令。
 
-    mjpython run.py                                       # DLS，拖动黄色目标让 TCP 跟随
-    mjpython run.py -c qp                                 # 换 controller：dls | qp | mink | 任意 .py 文件
+    mjpython run.py                                       # 两级 QP（C++ 核心 qp_cpp，参数 qp_v3），拖动黄色目标让 TCP 跟随
+    mjpython run.py -c dls                                # 换 controller：qp_cpp | qp | dls | osc | mink | 任意 .py 文件
     mjpython run.py -c mink --params results/tuned/mink.json
     mjpython run.py -s S3_fig8 --loop                     # 播放标准场景（scenarios.py 里的名字）
     mjpython run.py --mount 90
@@ -23,6 +23,7 @@ macOS 必须用 mjpython；Ubuntu 上直接 python run.py。
 """
 import argparse
 import time
+from pathlib import Path
 
 import mujoco
 import mujoco.viewer
@@ -33,16 +34,18 @@ import scenarios
 from common import CONTROL_DT, JOINT_NAMES, TaskTarget, rot_error
 from controllers import load_params, make_controller
 from robot_model import TCP_SITE
-from runner import tick
+from runner import start_posture, tick
 from sim_backend import SimBackend, SimConfig
 from ui.viewer_plots import PAGES, PlotPanel
 
 LIVE_PORT = 8781
+# 不给 --params（网页上选「默认参数」）时用的参数文件：qp / qp_cpp 用调好的 qp_v3，其他 controller 用代码里的 DEFAULTS
+DEFAULT_PARAMS = {"qp": "results/tuned/qp_v3.json", "qp_cpp": "results/tuned/qp_v3.json"}
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("-c", "--controller", default="dls")
+    ap.add_argument("-c", "--controller", default="qp_cpp")
     ap.add_argument("--params", help="tune.py 输出的 json")
     ap.add_argument("-s", "--scenario", help=f"播放场景：{', '.join(scenarios.ALL)}；不给就是拖动模式")
     ap.add_argument("--loop", action="store_true", help="场景播完从头再来")
@@ -76,12 +79,15 @@ def main():
             print(f"实时通道开不了（端口 {args.live}：{e}），网页看不到这次的数据。是不是已经开着另一个 run.py？")
 
     def restart(kind):
-        """plant 回到 home、controller 清空内部状态。kind：start | switch | reset | loop。
+        """plant 回到起始姿态、controller 清空内部状态。kind：start | switch | reset | loop。
+
+        起始姿态 = controller 自己的平衡姿态（TCP 在 home 的位姿上、null-space 收敛之后；qp_v3 的 k_man 会把
+        wrist 从 J8 = 0 挪开）。posture 目标就是 home 的 controller 起始姿态就是 home。
 
         时间轴不清空：横轴 T 是窗口打开以来的总时间，一直往前走。
         switch / reset 开始新的一"段"（run + 1，网页按段统计成绩）；loop 只是同一段的下一圈。
         """
-        backend.reset()
+        backend.reset(st.q0)
         st.ctrl.q_ref = None
         d.mocap_pos[mocap] = st.p0
         d.mocap_quat[mocap] = _quat(st.R0)
@@ -200,9 +206,16 @@ class State:
             del self.events[:len(self.events) - 300]
 
     def load_controller(self, name, params):
-        self.ctrl = make_controller(name, self.cfg.mount, self.cfg.tool, load_params(params), tcp_site=self.cfg.tcp or None)
+        params = params or DEFAULT_PARAMS.get(name)
+        path = params
+        if params and not Path(params).exists():                    # 相对路径：当前目录找不到就按 repo 根目录找
+            path = Path(__file__).resolve().parent / params
+        self.ctrl = make_controller(name, self.cfg.mount, self.cfg.tool, load_params(path), tcp_site=self.cfg.tcp or None)
         self.name, self.params = name, params
         self.p0, self.R0 = self.ctrl.fk(self.ctrl.q_rest)
+        self.q0 = start_posture(self.ctrl, self.p0, self.R0)        # None = home
+        if self.q0 is not None:
+            print("起始姿态（controller 的平衡姿态，deg）：" + " ".join(f"{x:.1f}" for x in np.rad2deg(self.q0)))
 
     def load_scenario(self, name, loop):
         self.sc = scenarios.build(name, self.p0, self.R0) if name else None
