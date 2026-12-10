@@ -31,6 +31,9 @@ class JointCommand:
     dq_des: np.ndarray      # (9,) rad/s，速度前馈
     tau_ff: np.ndarray      # (9,) N·m：每个关节需要的前馈力矩（9-DoF 全模型算的重力 g(q)）。
                             #   backend 决定怎么实现：Flexiv 内部已经补了一部分重力 → 只补差值；wrist → 直接作 MIT 的 τ_ff
+    mode: str = "impedance" # "impedance"：驱动器做 PD 跟踪 q_des（Flexiv RT joint impedance + 高擎 MIT）
+                            # "torque"：tau_ff 就是全部力矩，驱动器不做 PD（Flexiv RT joint torque，重力补偿关；
+                            #           高擎 MIT kp = kd = 0）。动力学 controller（OSC）用这个
 
 
 @dataclass

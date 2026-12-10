@@ -26,7 +26,7 @@ from robot_model import MOUNTS, TCP_SITE, load_model  # noqa: E402
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mount", choices=MOUNTS, default="0")
-    ap.add_argument("--tool", choices=tuple(TCP_SITE), default="probe")
+    ap.add_argument("--tool", choices=tuple(TCP_SITE), default="none")
     ap.add_argument("--headless", type=float, metavar="SECONDS",
                     help="不开 viewer，直接跑这么多秒的仿真时间")
     ap.add_argument("--no-gc", action="store_true", help="关掉重力补偿")

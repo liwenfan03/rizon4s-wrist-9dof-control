@@ -4,7 +4,8 @@
 
     python tune.py -c dls                       → results/tuned/dls.json
     python tune.py -c qp --n 40 --rounds 3
-    python tune.py -c dls --sim tool=none       # 换 plant 配置再调
+    python tune.py -c qp --sim wrist_kp=48.6,16.2 wrist_kd=1.70,0.566   # 换 plant 配置再调
+    python tune.py -c osc --space wn_pos=10,60 wn_ori=10,60            # 改搜索范围
 
 为什么不用梯度 / 神经网络：每次评价是一整段仿真，没有梯度；参数只有 5–6 个，随机搜索 + 局部细化就够，
 而且结果可以复现、看得懂。以后参数多了可以换成贝叶斯优化（例如 optuna），接口不变。
@@ -28,7 +29,15 @@ SPACE = {                       # 对数均匀采样的范围
     "lam": (0.003, 0.2),        # 阻尼
     "k_post": (0.1, 10.0),      # posture 增益
 }
-EXTRA = {"qp": {"w_post": (1e-5, 1e-1)}, "mink": {"w_post": (1e-5, 1e-1)}}
+EXTRA = {"qp": {"k_null_post": (0.05, 3.0),     # null-space posture（第 2 个 QP）
+               "vsoft_gain": (2.0, 50.0),       # soft velocity limit：接近 velocity limit 时 cost weight 最多 ×
+               "T_smooth": (0.005, 0.3),        # null-space 运动的平滑时间常数 s
+               "k_lim": (0.2, 5.0)},            # joint-limit avoidance 强度
+         "mink": {"w_post": (1e-5, 1e-1)}}
+DROP = {"qp": ("k_post",)}      # qp 的 k_post 只给旧的加权 posture（w_post，默认 0）用，不再调
+# 动力学 controller 的参数和 IK 的不一样：整套换掉（K 仍然是参考轨迹的误差增益）
+SPACES = {"osc": {"K": (5.0, 60.0), "wn_pos": (10.0, 150.0), "wn_ori": (10.0, 150.0), "zeta": (0.4, 1.5),
+                  "wn_null": (0.5, 20.0), "lam": (0.003, 0.2)}}
 # S6 必须在里面：不衡量循环漂移的话，调参会把 posture 调得很弱，零空间每圈都漂
 SUITE = ("S2_steps", "S3_circle_0.10", "S3_fig8", "S4_orient", "S5_limits", "S6_cyclic")
 COST_KEYS = ("track_rms_mm", "track_max_mm", "track_ori_rms_deg", "settle_s", "overshoot_pct",
@@ -59,11 +68,17 @@ def main():
     ap.add_argument("--rounds", type=int, default=2, help="细化轮数（每轮 n/2 个样本）")
     ap.add_argument("--sim", nargs="*", default=[])
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--space", nargs="*", default=[], help="改搜索范围，例如 wn_pos=10,60 wn_ori=10,60")
     ap.add_argument("--out", help="默认 results/tuned/<controller>.json")
     args = ap.parse_args()
     controller_path(args.controller)
     sim = dict(kv.split("=", 1) for kv in args.sim)
-    space = {**SPACE, **EXTRA.get(args.controller, {})}
+    space = dict(SPACES.get(args.controller) or {**SPACE, **EXTRA.get(args.controller, {})})
+    for k in DROP.get(args.controller, ()):
+        space.pop(k, None)
+    for kv in args.space:
+        k, v = kv.split("=", 1)
+        space[k] = tuple(float(x) for x in v.split(","))
     names = list(space)
     lo, hi = np.log10([space[k][0] for k in names]), np.log10([space[k][1] for k in names])
     rng = np.random.default_rng(args.seed)

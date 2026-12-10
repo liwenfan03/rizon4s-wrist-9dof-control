@@ -1,7 +1,7 @@
 """
 仿真 backend：用 MuJoCo 模拟"真实"的 9-DoF 机器人和它的两种驱动器。
 
-    backend = SimBackend(SimConfig(mount="0", tool="probe"))
+    backend = SimBackend(SimConfig(mount="0", tool="none"))
     state = backend.read_state()      # 和真机 backend 接口相同
     backend.send_command(cmd)         # 和真机 backend 接口相同
     backend.step()                    # 仿真专用：推进一个控制周期（1 ms）。真机上这一步就是"等下一个 RT tick"
@@ -13,6 +13,11 @@
           gravity_offset=True 时，backend 把差值 Δg = g_9dof − g_flexiv 折算到目标位置：q_d' = q_d + Δg / K
   J8–9  高擎 S2 MIT（在电机里跑）
           τ = kp (q_d − q) + kd (dq_d − dq) + τ_ff + 摩擦前馈·sign(dq_d)，限幅 ±τ_max
+  cmd.mode == "torque"（动力学 controller）：驱动器不做 PD
+          J1–7  Flexiv RT joint torque、重力补偿关：τ = τ_ff（Flexiv 的力矩环用关节力矩传感器补掉大部分摩擦，
+                plant 里留下的 frictionloss 就是残差，和 impedance 模式一样）
+          J8–9  MIT kp = kd = 0：τ = τ_ff + 摩擦前馈·sign(dq_d)（S2 没有力矩传感器，摩擦只能靠前馈）
+          力矩在一个控制周期内保持不变（零阶保持），反馈要经过 1 tick 的命令延迟——这是和 impedance 模式的关键区别
   plant 参数：转子惯量 armature、库仑摩擦、粘滞阻尼（真机上未知，下面是估计值）
   扰动（鲁棒性测试）：质量、转子惯量、摩擦的倍数，命令延迟，测量噪声 / 编码器分辨率，法兰位置偏差
 """
@@ -23,18 +28,18 @@ import mujoco
 import numpy as np
 
 from common import ARM, CONTROL_DT, JOINT_NAMES, NJ, WRIST, JointCommand, JointState
-from robot_model import TCP_SITE, load_spec
+from robot_model import ARMATURE_EST, TCP_SITE, load_spec
 
 TURN = 2 * np.pi                       # 高擎 MIT 的 kp 单位是 Nm/圈，kd 是 Nm·s/圈
-WRIST_BODIES = ("wrist_base", "wrist_pitch_link", "probe_roll_output", "linear_probe")
+WRIST_BODIES = ("wrist_base", "wrist_pitch_link", "probe_roll_output", "linear_probe")   # 不存在的 body 会被跳过
 ARM_BODIES = tuple(f"link{i}" for i in range(1, 8))
 
 
 @dataclass
 class SimConfig:
     mount: str = "0"
-    tool: str = "probe"
-    tcp: str = ""                       # TCP site；空 = 这个 tool 的默认（probe → acoustic_tcp, none → tool_flange）
+    tool: str = "none"                  # 末端工具；现在只有空 EE（工具安装面 = site tool_flange）
+    tcp: str = ""                       # TCP site；空 = 这个 tool 的默认（none → tool_flange）
     physics_dt: float = 0.0005          # 物理步长；驱动器内环在每个物理步都算一次（比 1 kHz 命令快）
     delay_steps: int = 1                # 命令延迟（控制周期数）：RT 下 tick k 算出的命令在 tick k+1 生效
 
@@ -50,7 +55,7 @@ class SimConfig:
     wrist_friction_ff: tuple = (0.18, 0.09)         # 摩擦前馈 N·m（实测的转动摩擦）
 
     # ---- plant 参数（"真实"物理，controller 不知道）
-    armature: tuple = (0.4, 0.4, 0.2, 0.2, 0.1, 0.1, 0.1, 0.03, 0.01)   # kg·m²，转子惯量×减速比²（估计值）
+    armature: tuple = ARMATURE_EST                                       # kg·m²，转子惯量×减速比²（估计值，见 robot_model）
     frictionloss: tuple = (0.1,) * 7 + (0.18, 0.09)                      # N·m；wrist 用实测转动摩擦，arm 是 Flexiv 力矩环补偿后的残差
     damping: tuple = (0.1,) * 7 + (0.005, 0.005)                         # N·m·s/rad
 
@@ -139,28 +144,40 @@ class SimBackend:
 
     def send_command(self, cmd: JointCommand):
         """把 controller 的命令换成两种驱动器各自能接受的形式，放进延迟队列。"""
+        ff = np.asarray(self.cfg.wrist_friction_ff) * np.tanh(cmd.dq_des[WRIST] / 0.02)   # 平滑的 sign()
+        if cmd.mode == "torque":
+            tau = cmd.tau_ff.copy()
+            tau[WRIST] += ff
+            self.queue.append(("torque", tau))
+            return
         q_d = cmd.q_des.copy()
         if self.cfg.gravity_offset:
             # Flexiv RT joint impedance 只收 (q, dq, ddq)，不收力矩前馈 → 把重力差值折算进目标位置
             g_fx = self._flexiv_gravity(self._q_meas)
             q_d[ARM] += (cmd.tau_ff[ARM] - g_fx[ARM]) / self.K
-        ff = np.asarray(self.cfg.wrist_friction_ff) * np.tanh(cmd.dq_des[WRIST] / 0.02)   # 平滑的 sign()
-        self.queue.append((q_d, cmd.dq_des.copy(), cmd.tau_ff[WRIST] + ff))
+        self.queue.append(("impedance", q_d, cmd.dq_des.copy(), cmd.tau_ff[WRIST] + ff))
 
     def step(self):
         """推进一个控制周期：n_sub 个物理步，两种驱动器的内环在每个物理步都重新计算。"""
         if len(self.queue) > self.cfg.delay_steps:
             self.active = self.queue.popleft()
-        q_d, dq_d, tau_ff_w = self.active
         m, d = self.model, self.data
+        d.qfrc_applied[:] = 0
+        if np.any(self.force):
+            mujoco.mj_applyFT(m, d, self.force, np.zeros(3), d.site_xpos[self.site], self.tcp_body, d.qfrc_applied)
 
+        if self.active[0] == "torque":
+            self.tau_cmd = self.active[1]
+            d.ctrl[:] = np.clip(self.tau_cmd, -self.tau_max, self.tau_max)
+            for _ in range(self.n_sub):
+                mujoco.mj_step(m, d)
+            return
+
+        _, q_d, dq_d, tau_ff_w = self.active
         # Flexiv 内部：重力补偿 + 按惯量定阻尼（每个控制周期算一次；重力在 1 ms 里几乎不变）
         g_fx = self._flexiv_gravity(d.qpos, need_M=True)
         D = 2 * self.cfg.arm_zeta * np.sqrt(self.K * np.diag(self._M)[ARM])
 
-        d.qfrc_applied[:] = 0
-        if np.any(self.force):
-            mujoco.mj_applyFT(m, d, self.force, np.zeros(3), d.site_xpos[self.site], self.tcp_body, d.qfrc_applied)
         for _ in range(self.n_sub):
             q, dq = d.qpos, d.qvel
             tau = np.empty(NJ)
@@ -184,7 +201,7 @@ class SimBackend:
         mujoco.mj_forward(self.fx_model, self.fx_data)
         g = self.fx_data.qfrc_bias.copy()
         self.queue = deque()
-        self.active = (d.qpos.copy(), np.zeros(NJ), g[WRIST])
+        self.active = ("impedance", d.qpos.copy(), np.zeros(NJ), g[WRIST])
         self.tau_cmd = np.zeros(NJ)
 
     def set_force(self, f):

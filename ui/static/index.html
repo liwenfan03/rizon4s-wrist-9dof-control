@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>arm_ctrl dashboard</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="https://cdn.jsdelivr.net/npm/plotly.js-dist-min@2.35.2/plotly.min.js"></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">arm_ctrl <span class="muted">9-DoF controller</span></div>
+  <nav class="tabs" id="tabs">
+    <button data-tab="live" class="active">实时仿真</button>
+    <button data-tab="compare">比较</button>
+    <button data-tab="score">成绩单</button>
+    <button data-tab="run">benchmark / 调参</button>
+  </nav>
+  <button id="theme" class="ghost" title="切换浅色 / 深色">◐</button>
+</header>
+
+<div class="layout">
+  <aside class="side" id="side">
+    <div class="side-head">
+      <h3>要比较哪些 controller</h3>
+      <p class="muted small">每个方框 = 一次 benchmark（results/&lt;tag&gt;/）。勾选里面的 controller，最多 8 个。每个 controller 的颜色固定，增减时不会变。</p>
+    </div>
+    <div id="runs"></div>
+  </aside>
+
+  <main>
+    <!-- ======================= 实时仿真 ======================= -->
+    <section id="tab-live" class="tab active">
+      <div class="card ctl">
+        <div class="ctlrow"><b>controller</b><select id="lv-ctrl"></select>
+          <span class="muted small">文件 <code id="lv-file"></code></span>
+          <button id="lv-refresh" class="ghost" title="重新扫描 controllers/ 文件夹和 results/ 里的参数文件">↻ 刷新列表</button></div>
+        <div class="ctlrow"><b>参数</b><select id="lv-params"></select><span id="lv-simhint" class="muted small"></span></div>
+        <div class="ctlrow"><b>场景</b><select id="lv-scen"></select>
+          <label class="small"><input type="checkbox" id="lv-loop" checked> 播完从头再来</label></div>
+        <div class="ctlrow"><b></b>
+          <button id="lv-apply">打开 MuJoCo 窗口</button>
+          <button id="lv-reset" class="ghost">从头开始</button>
+          <button id="lv-stop" class="ghost">关闭窗口</button>
+          <span id="lv-status" class="pill">没有在跑</span>
+          <span id="lv-now" class="muted small"></span></div>
+        <div id="lv-error" class="explain warn hidden"></div>
+        <details class="small">
+          <summary class="muted">打开窗口时的选项：仿真配置（mount、wrist 增益、延迟……）、MuJoCo 窗口里显示哪页曲线。改了这些要点「重新打开窗口」</summary>
+          <div class="simbox" id="lv-sim"></div>
+          <div class="row wrap">
+            <label class="small">MuJoCo 窗口里一开始显示 <select id="lv-plot">
+              <option value="6">TCP 位置</option><option value="7">TCP 姿态</option>
+              <option value="8">关节角</option><option value="9">关节力矩</option><option value="off">不显示</option></select></label>
+            <button id="lv-reopen" class="ghost">重新打开窗口</button>
+          </div>
+        </details>
+        <p class="muted small">窗口开着的时候，改上面的 controller / 参数 / 场景，点「切换」立刻生效，不用关窗口。
+          自己写的 controller：照 <code>controllers/qp.py</code> 的样子写一个 .py（里面定义 <code>class Controller</code>），放进 <code>controllers/</code> 文件夹，点「↻ 刷新列表」就会出现在下拉框里。
+          MuJoCo 窗口里按 6 / 7 / 8 / 9 也能看曲线；拖动模式下双击黄色小球，Ctrl + 右键拖动目标。</p>
+      </div>
+      <div id="lv-tiles" class="tiles"></div>
+      <div class="card">
+        <div class="ctlrow"><b>看什么</b><div id="lv-sig" class="seg"></div></div>
+        <div class="ctlrow"><b>时间范围</b><div id="lv-span" class="seg"></div>
+          <button id="lv-follow" class="ghost hidden">▶ 回到最新</button>
+          <span id="lv-viewinfo" class="muted small"></span></div>
+        <div class="overview-head small"><b>总览</b> <span class="muted">从窗口打开到现在的 TCP 位置误差。竖线 = 切换 controller / 从头开始；蓝色阴影 = 下面大图正在看的那一段。
+          <b>在总览上横着拖一段 = 放大看那一段</b>，点一下 = 跳到那里。</span></div>
+        <div id="lv-overview" class="chart overview"></div>
+        <div id="lv-legend" class="legend"></div>
+        <p id="lv-note" class="muted small"></p>
+        <div id="lv-chart" class="chart"></div>
+      </div>
+      <div class="card">
+        <h3>每一段的成绩</h3>
+        <p class="muted small">每次「切换」或「从头开始」= 新的一段；同一段里循环播放的每一圈都算在内。比较两个 controller 时，用同一个场景、各跑满几圈再看。点一行 = 在上面的图里放大到那一段。
+          这里是实时仿真的粗略统计；严格的比较（固定场景、扰动、及格线）看「成绩单」页。</p>
+        <div id="lv-segs"></div>
+      </div>
+    </section>
+
+    <!-- ======================= 比较 ======================= -->
+    <section id="tab-compare" class="tab">
+      <div class="card ctl">
+        <div class="ctlrow"><b>场景</b><select id="cmp-scen"></select><span id="cmp-desc" class="muted small"></span></div>
+        <div class="ctlrow"><b>看什么</b><div id="cmp-sig" class="seg"></div></div>
+        <div id="cmp-legend" class="legend"></div>
+      </div>
+      <div id="cmp-missing" class="explain warn hidden"></div>
+      <div class="card">
+        <h2 id="cmp-title"></h2>
+        <p id="cmp-note" class="muted small"></p>
+        <div id="cmp-chart" class="chart"></div>
+      </div>
+      <div class="card">
+        <h2>这个场景的成绩</h2>
+        <p class="muted small">每行一个 controller。表头下面是及格线：<span class="ok">✓</span> 及格，<span class="bad">✗</span> 不及格，灰色 = 这个场景里只做参考。全部 15 项指标看「成绩单」页。</p>
+        <div id="cmp-table" class="tablewrap"></div>
+      </div>
+    </section>
+
+    <!-- ======================= 成绩单 ======================= -->
+    <section id="tab-score" class="tab">
+      <div class="explain">
+        <b>怎么读：</b>每一行是一个指标，及格线来自评价体系（README「评价体系」）。<span class="ok">✓</span> 及格，<span class="bad">✗</span> 不及格，灰色是只做参考的指标。
+        下面的条形图把每个指标换算成「离及格线多远」：竖线左边就是及格。最后是鲁棒性：plant 参数变了（controller 不知道）以后，误差变成原来的几倍。
+      </div>
+      <div id="tiles" class="tiles"></div>
+      <div class="card"><h2>成绩单</h2><div id="scoretable" class="tablewrap"></div></div>
+      <div class="card"><h2>离及格线多远 <span class="muted small">（指标 ÷ 及格线，对数刻度；&lt; 1 = 及格。「越大越好」的指标取倒数）</span></h2><div id="ratiochart" class="chart tall"></div></div>
+      <div class="card"><h2>鲁棒性：扰动后的退化倍数 <span class="muted small">（S3 圆的跟踪 RMS 和 S2 阶跃调节时间，取较差的；及格线 2×）</span></h2><div id="robustchart" class="chart"></div><p id="robustnote" class="muted small"></p></div>
+    </section>
+
+    <!-- ======================= 运行 ======================= -->
+    <section id="tab-run" class="tab">
+      <div class="grid2">
+        <div class="card">
+          <h2>跑 benchmark（评价体系）</h2>
+          <p class="muted small">所有场景 + 鲁棒性扰动，结果存到 results/&lt;tag&gt;/，跑完会出现在左边，「比较」页就能看。</p>
+          <div id="bm-ctrls" class="ctrlgrid"></div>
+          <div class="simbox" id="bm-sim"></div>
+          <div class="row wrap">
+            <label>tag <input id="bm-tag" placeholder="例如 my_test"></label>
+            <label class="small"><input type="checkbox" id="bm-robust" checked> 包含鲁棒性测试</label>
+            <button id="bm-go">运行</button>
+          </div>
+        </div>
+        <div class="card">
+          <h2>自动调参（tune）</h2>
+          <p class="muted small">随机搜索 + 局部细化，结果存到 results/tuned/&lt;名字&gt;.json，之后在 benchmark 里选它。</p>
+          <div class="row wrap">
+            <label>controller <select id="tn-ctrl"></select></label>
+            <label>n <input id="tn-n" type="number" value="40" min="4" max="400" class="num"></label>
+            <label>rounds <input id="tn-r" type="number" value="2" min="0" max="6" class="num"></label>
+            <label>输出名 <input id="tn-out" placeholder="默认 = controller 名"></label>
+          </div>
+          <div class="simbox" id="tn-sim"></div>
+          <button id="tn-go">开始调参</button>
+        </div>
+      </div>
+      <div class="card"><h2>任务</h2><div id="jobs"></div></div>
+    </section>
+  </main>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

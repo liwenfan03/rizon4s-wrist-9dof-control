@@ -1,0 +1,75 @@
+{
+ "controllers": [
+  "dls",
+  "qp",
+  "controllers/qp_cpp.py",
+  "osc"
+ ],
+ "scenarios": [
+  "S1_hold",
+  "S2_steps",
+  "S3_circle_0.05",
+  "S3_circle_0.10",
+  "S3_circle_0.20",
+  "S3_fig8",
+  "S4_orient",
+  "S5_limits",
+  "S6_cyclic"
+ ],
+ "sim": {},
+ "params": {
+  "dls": {
+   "w_ori": 1.0582715756368026,
+   "w_wrist": 0.23136577859126942,
+   "lam": 0.010999969661591173,
+   "k_post": 0.3863349464532341,
+   "K_pos": 5.000000000000001,
+   "K_ori": 5.000000000000001
+  },
+  "qp": {
+   "w_ori": 0.6660666199398457,
+   "w_wrist": 0.43947410017296684,
+   "lam": 0.0338846468759326,
+   "k_null_post": 1.5542041434097367,
+   "vsoft_gain": 11.970728816405249,
+   "T_smooth": 0.13064110495722478,
+   "k_lim": 0.4420563856305672,
+   "K_pos": 5.770320881974333,
+   "K_ori": 5.770320881974333
+  },
+  "controllers/qp_cpp.py": {
+   "w_ori": 0.6660666199398457,
+   "w_wrist": 0.43947410017296684,
+   "lam": 0.0338846468759326,
+   "k_null_post": 1.5542041434097367,
+   "vsoft_gain": 11.970728816405249,
+   "T_smooth": 0.13064110495722478,
+   "k_lim": 0.4420563856305672,
+   "K_pos": 5.770320881974333,
+   "K_ori": 5.770320881974333
+  },
+  "osc": {
+   "wn_pos": 150.00000000000003,
+   "wn_ori": 20.948771321484802,
+   "zeta": 0.9691182245511646,
+   "wn_null": 1.8576363891376948,
+   "lam": 0.05353598978322191,
+   "K_pos": 27.5650713389072,
+   "K_ori": 27.5650713389072
+  }
+ },
+ "robust": true,
+ "seconds": 15.8,
+ "date": "2026-12-09 16:18:28",
+ "argv": [
+  "-c",
+  "dls,qp,controllers/qp_cpp.py,osc",
+  "--params",
+  "dls=results/tuned/dls.json",
+  "qp=results/tuned/qp_v2.json",
+  "controllers/qp_cpp.py=results/tuned/qp_v2.json",
+  "osc=results/tuned/osc.json",
+  "--tag",
+  "v2"
+ ]
+}

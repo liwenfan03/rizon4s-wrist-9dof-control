@@ -1,0 +1,39 @@
+{
+ "controllers": [
+  "osc"
+ ],
+ "scenarios": [
+  "S1_hold",
+  "S2_steps",
+  "S3_circle_0.05",
+  "S3_circle_0.10",
+  "S3_circle_0.20",
+  "S3_fig8",
+  "S4_orient",
+  "S5_limits",
+  "S6_cyclic"
+ ],
+ "sim": {},
+ "params": {
+  "osc": {
+   "wn_pos": 15.318113553241547,
+   "wn_ori": 10.374772126460579,
+   "zeta": 0.6292606661857895,
+   "wn_null": 1.9892633030979037,
+   "lam": 0.018286119537723737,
+   "K_pos": 60.0,
+   "K_ori": 60.0
+  }
+ },
+ "robust": true,
+ "seconds": 5.0,
+ "date": "2026-12-08 18:05:35",
+ "argv": [
+  "-c",
+  "osc",
+  "--params",
+  "osc=results/tuned/osc_bw60.json",
+  "--tag",
+  "osc_bw60"
+ ]
+}

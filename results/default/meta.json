@@ -1,0 +1,35 @@
+{
+ "controllers": [
+  "dls",
+  "qp",
+  "mink",
+  "osc"
+ ],
+ "scenarios": [
+  "S1_hold",
+  "S2_steps",
+  "S3_circle_0.05",
+  "S3_circle_0.10",
+  "S3_circle_0.20",
+  "S3_fig8",
+  "S4_orient",
+  "S5_limits",
+  "S6_cyclic"
+ ],
+ "sim": {},
+ "params": {
+  "dls": {},
+  "qp": {},
+  "mink": {},
+  "osc": {}
+ },
+ "robust": true,
+ "seconds": 18.9,
+ "date": "2026-12-08 18:05:03",
+ "argv": [
+  "-c",
+  "dls,qp,mink,osc",
+  "--tag",
+  "default"
+ ]
+}

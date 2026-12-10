@@ -34,6 +34,8 @@ class IKController:
         lam=0.02,                   # 阻尼 λ
         k_post=1.0,                 # 1/s，posture：把关节慢慢拉回 q_rest（只用冗余自由度，不影响 TCP）
         margin=0.05,                # rad，关节限位的安全余量
+        wrist_lim_pitch=80.0,       # deg，IK 用的 J8 joint limit ±（硬件 ±90°，留 10° 防 oscillate 超限）
+        wrist_lim_roll=170.0,       # deg，IK 用的 J9 joint limit ±（硬件 ±180°；S2 读数过 ±180° 会绕回去）
     )
 
     def __init__(self, model: mujoco.MjModel, tcp_site: str, params: dict | None = None, dt: float = CONTROL_DT):
@@ -44,6 +46,10 @@ class IKController:
         self.tcp_site = tcp_site
         self.dt = dt
         self.p = {**self.DEFAULTS, **(params or {})}
+        # IK 的 wrist joint limit 比 MJCF 窄：只改 controller 自己这份模型（MJCF 保持 generic，plant 不受影响）
+        for j, key in ((7, "wrist_lim_pitch"), (8, "wrist_lim_roll")):
+            lim = np.deg2rad(self.p[key])
+            model.jnt_range[j] = np.clip(model.jnt_range[j], -lim, lim)
         self.q_lo, self.q_hi = model.jnt_range[:, 0].copy(), model.jnt_range[:, 1].copy()
         self.q_rest = model.key("home").qpos.copy()         # posture 目标：home 姿态
         self.vmax = JOINT_VMAX.copy()

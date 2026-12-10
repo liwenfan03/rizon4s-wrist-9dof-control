@@ -125,9 +125,16 @@ def episode(log, sc) -> tuple[dict, dict]:
         q_l = log["q"][laps[1:-1]] if len(laps) > 2 else log["q"][laps]
         m["cyclic_deg"] = float(np.rad2deg(np.max(np.abs(q_l - q_l[0])))) if len(q_l) > 1 else 0.0
 
-    ds = slice(None, None, 10)                       # 画图用 100 Hz 就够
-    series = dict(t=t[ds], pos=pos[ds], ik=ik[ds], ori=ori[ds], arm=e_arm[ds], wrist=e_wr[ds],
-                  q=log["q"][ds], q_cmd=log["q_cmd"][ds])
+    # dashboard 比较页用的时间序列（100 Hz 就够）：每个信号都有"期望"和"实际"
+    ds = slice(None, None, 10)
+    R0 = log["R_tgt"][0]
+    rotvec = lambda Rs: np.rad2deg([rot_error(R, R0) for R in Rs])     # 相对起始目标姿态，绕世界 x/y/z 转了多少度
+    series = dict(t=t[ds], pos=pos[ds], ori=ori[ds], ik=ik[ds], arm=e_arm[ds], wrist=e_wr[ds],
+                  x=log["x"][ds], x_tgt=log["x_tgt"][ds],                       # m
+                  r=rotvec(log["R"][ds]), r_tgt=rotvec(log["R_tgt"][ds]),       # °
+                  q=log["q"][ds], q_cmd=log["q_cmd"][ds],                       # rad
+                  tau=log["tau"][ds], tau_cmd=log["tau_cmd"][ds],               # N·m：实际作用（限幅后）/ 命令（限幅前）
+                  tau_max=log["tau_max"], q_lo=log["q_lo"], q_hi=log["q_hi"])
     return m, series
 
 

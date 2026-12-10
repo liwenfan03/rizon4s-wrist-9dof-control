@@ -4,7 +4,7 @@
     python benchmark.py                                     # dls, qp, mink × 全部场景 + 鲁棒性
     python benchmark.py -c dls -s S3_circle_0.10,S2_steps --no-robust
     python benchmark.py --params dls=results/tuned/dls.json --tag tuned
-    python benchmark.py -c dls --sim tool=none --tag noprobe          # 改 SimConfig 的任何字段
+    python benchmark.py -c qp --sim wrist_kp=73.8,16.5 --tag matched  # 改 SimConfig 的任何字段
     python benchmark.py -c path/to/my_controller.py
 
 所有 run 并行（每个场景一个进程），整套大约 1–2 分钟。
@@ -12,8 +12,9 @@
 import argparse
 import json
 import os
+import sys
 import time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from multiprocessing import get_context
 from pathlib import Path
 
@@ -53,10 +54,14 @@ def run_job(job):
     return dict(job, metrics=m, series=series if job.get("keep_series") else None)
 
 
-def run_jobs(jobs, workers=None):
+def run_jobs(jobs, workers=None, progress=False):
     workers = workers or min(len(jobs), os.cpu_count() or 4)
     with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as ex:
-        return list(ex.map(run_job, jobs))
+        futs = [ex.submit(run_job, j) for j in jobs]
+        if progress:                               # UI 读这一行画进度条
+            for i, _ in enumerate(as_completed(futs), 1):
+                print(f"PROGRESS {i}/{len(futs)}", flush=True)
+        return [f.result() for f in futs]
 
 
 def robust_ratio(nominal: dict, perturbed: dict) -> float:
@@ -82,7 +87,7 @@ def evaluate(controllers, scenario_names, sim, params_by_ctrl, robust=True, keep
         if robust:
             for name, over in {**PERTURB, **CALIB}.items():
                 jobs += [dict(base, sim={**sim, **over}, scenario=s, perturb=name) for s in ROBUST_SCENARIOS]
-    res = run_jobs(jobs, workers)
+    res = run_jobs(jobs, workers, progress=True)
 
     out = {}
     for c in controllers:
@@ -129,7 +134,9 @@ def write_report(out, outdir: Path, header: str):
         L.append(f"\n**{c}**：{n_ok} / {n_all} 项及格")
 
     L += ["", "## 误差从哪来（RMS，mm）", "",
-          "IK = controller 的参考轨迹没到位；arm / wrist 伺服 = 底层驱动器没跟上参考（换算到 TCP）。", "",
+          "IK = controller 的参考轨迹没到位；arm / wrist 伺服 = 底层驱动器没跟上参考（换算到 TCP）。"
+          "OSC 这类力矩 controller 没有关节参考：伺服两列约等于 0（只剩一个 tick 内走过的距离），IK 列是任务参考轨迹的滞后，"
+          "TCP 误差里剩下的就是力矩闭环的跟踪误差。", "",
           "| 场景 | controller | TCP 位置 | IK | arm 伺服 | wrist 伺服 | 姿态 RMS (°) | 最差限位余量 | 计算 p99 (µs) |",
           "|---|---|---|---|---|---|---|---|---|"]
     for s in out[ctrls[0]]["scenarios"]:
@@ -282,6 +289,14 @@ def main():
         {c: dict(card=v["card"], scenarios=v["scenarios"],
                  robust={k: dict(ratio=r["ratio"], metrics=r["metrics"]) for k, r in v["robust"].items()})
          for c, v in out.items()}, indent=1, ensure_ascii=False, default=float))
+
+    # dashboard（ui/server.py）用：时间序列（100 Hz）和这次运行的配置
+    np.savez_compressed(outdir / "series.npz", **{f"{c}|{s}|{k}": np.asarray(v) for c in ctrls
+                                                  for s, ser in out[c]["series"].items() for k, v in ser.items()})
+    (outdir / "meta.json").write_text(json.dumps(dict(
+        controllers=ctrls, scenarios=names, sim=sim, params={c: params.get(c, {}) for c in ctrls},
+        robust=not args.no_robust, seconds=round(time.perf_counter() - t0, 1),
+        date=time.strftime("%Y-%m-%d %H:%M:%S"), argv=sys.argv[1:]), indent=1, ensure_ascii=False))
 
     print(f"\n{header}\n")
     for key, (label, unit, thr, d, _) in metrics.METRICS.items():

@@ -1,0 +1,56 @@
+{
+ "controllers": [
+  "qp",
+  "osc"
+ ],
+ "scenarios": [
+  "S1_hold",
+  "S2_steps",
+  "S3_circle_0.05",
+  "S3_circle_0.10",
+  "S3_circle_0.20",
+  "S3_fig8",
+  "S4_orient",
+  "S5_limits",
+  "S6_cyclic"
+ ],
+ "sim": {
+  "wrist_kp": "48.64,16.17",
+  "wrist_kd": "1.702,0.5659"
+ },
+ "params": {
+  "qp": {
+   "w_ori": 2.412427443876045,
+   "w_wrist": 5.677996220277105,
+   "lam": 0.00930725926959473,
+   "k_post": 3.3622350860357497,
+   "w_post": 1.572608602835732e-05,
+   "K_pos": 5.792762449598521,
+   "K_ori": 5.792762449598521
+  },
+  "osc": {
+   "wn_pos": 150.00000000000003,
+   "wn_ori": 20.948771321484802,
+   "zeta": 0.9691182245511646,
+   "wn_null": 1.8576363891376948,
+   "lam": 0.05353598978322191,
+   "K_pos": 27.5650713389072,
+   "K_ori": 27.5650713389072
+  }
+ },
+ "robust": true,
+ "seconds": 8.8,
+ "date": "2026-12-08 18:05:30",
+ "argv": [
+  "-c",
+  "qp,osc",
+  "--params",
+  "qp=results/tuned/qp_wrist_matched.json",
+  "osc=results/tuned/osc.json",
+  "--sim",
+  "wrist_kp=48.64,16.17",
+  "wrist_kd=1.702,0.5659",
+  "--tag",
+  "wrist_matched"
+ ]
+}
